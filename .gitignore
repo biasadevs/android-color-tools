@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+.claude/
+# Real phone logs: contain app names and usage times. Keep private.
+samples/
+app/src/test/resources/real_history.txt
