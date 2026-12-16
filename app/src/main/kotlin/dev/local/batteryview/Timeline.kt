@@ -1,6 +1,7 @@
 package dev.local.batteryview
 
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class Stats(
     /** Screen on while on battery. */
@@ -12,6 +13,25 @@ class Stats(
     /** Time lost to a wiped log, and the screen-on time usage events report inside it. */
     val missing: Long,
     val missingScreen: Long,
+    /** Share of the battery use that happened with the screen on, or null without charge data. */
+    val screenShare: Double?,
+    /** On-battery time that was filled in, see [Gaps]. */
+    val estimated: Long = 0,
+) {
+    /** On battery with the screen off. */
+    val idle: Long get() = onBattery - sot
+    val screenDrain: Int? get() = screenShare?.let { (drain * it).roundToInt() }
+    val idleDrain: Int? get() = screenDrain?.let { drain - it }
+}
+
+/** Where the current charge is heading if use carries on the same way. */
+class Pace(
+    /** Screen time this charge should give in total, and how much of that is still to come. */
+    val total: Long,
+    val left: Long,
+    val emptyAt: Long,
+    /** True when based on this charge alone, false when recent days had to help. */
+    val fromThisCharge: Boolean,
 )
 
 /** A stretch on battery between two charges. [ongoing] is true when it is still running. */
@@ -30,7 +50,10 @@ class Timeline(val states: List<State>, val end: Long) {
     private val charging = LongArray(n + 1)
     private val battery = LongArray(n + 1)
     private val missing = LongArray(n + 1)
+    private val estimated = LongArray(n + 1)
     private val drain = IntArray(n)
+    private val screenUse = LongArray(n + 1) // µAh
+    private val idleUse = LongArray(n + 1)
 
     init {
         for (i in 0 until n) {
@@ -40,8 +63,34 @@ class Timeline(val states: List<State>, val end: Long) {
             charging[i + 1] = charging[i] + if (s.known && s.screen && s.plugged) len else 0
             battery[i + 1] = battery[i] + if (s.known && !s.plugged) len else 0
             missing[i + 1] = missing[i] + if (!s.known && !s.off) len else 0
+            estimated[i + 1] = estimated[i] + if (s.estimated) len else 0
             if (i > 0) drain[i] = drain[i - 1] + if (continues(i)) states[previousKnown(i)].level - s.level else 0
         }
+        val use = chargeUse()
+        for (i in 0 until n) {
+            screenUse[i + 1] = screenUse[i] + if (states[i].screen) use[i] else 0
+            idleUse[i + 1] = idleUse[i] + if (states[i].screen) 0 else use[i]
+        }
+    }
+
+    /**
+     * µAh used during each state. The counter updates about once a minute, so each drop is spread
+     * over the time since the previous reading.
+     */
+    private fun chargeUse(): LongArray {
+        val use = LongArray(n)
+        var first = 0 // first state since the last reading
+        for (i in 1 until n) {
+            val p = states[i - 1]
+            val s = states[i]
+            if (!isUnplugged(i) || !isUnplugged(i - 1) || p.charge < 0 || s.charge < 0) { first = i; continue }
+            if (s.charge == p.charge) continue
+            val span = s.t - states[first].t
+            val used = (p.charge - s.charge) * 1000L
+            if (used > 0 && span > 0) for (j in first until i) use[j] = used * (endOf(j) - states[j].t) / span
+            first = i
+        }
+        return use
     }
 
     private fun isUnplugged(i: Int) = states[i].known && !states[i].plugged
@@ -81,8 +130,8 @@ class Timeline(val states: List<State>, val end: Long) {
         val i = indexAt(t)
         if (i < 0) return 0
         val len = endOf(i) - states[i].t
-        val counts = sums[i + 1] > sums[i]
-        return sums[i] + if (counts) minOf(t - states[i].t, len) else 0
+        val inside = minOf(t - states[i].t, len)
+        return sums[i] + if (len > 0) (sums[i + 1] - sums[i]) * inside / len else 0
     }
 
     /** The last [ms], cut short if recording began later than that. */
@@ -123,7 +172,27 @@ class Timeline(val states: List<State>, val end: Long) {
             diff(sot), diff(charging), diff(battery),
             if (b <= a) 0 else drainAt(b) - drainAt(a),
             diff(missing) + (minOf(b, start) - a).coerceAtLeast(0), gapScreen,
+            // Filled-in time has no charge readings, so with much of it the split would mislead.
+            (diff(screenUse) + diff(idleUse)).let {
+                if (it > 0 && diff(estimated) * 10 <= diff(battery)) diff(screenUse).toDouble() / it else null
+            },
+            diff(estimated),
         )
+    }
+
+    /** Null while charging, or until enough battery has been used to say anything sensible. */
+    fun pace(): Pace? {
+        if (n == 0 || !isUnplugged(n - 1)) return null
+        var i = n - 1
+        while (continues(i)) i = previousKnown(i)
+        val now = stats(states[i].t, end)
+        fun usable(s: Stats, from: Long) = s.drain >= 10 && s.sot > 0 && s.missing * 10 < end - from
+        val current = usable(now, states[i].t)
+        val recentFrom = maxOf(end - 3 * 86_400_000L, start)
+        val basis = if (current) now else stats(recentFrom, end).takeIf { usable(it, recentFrom) } ?: return null
+        val level = states[n - 1].level
+        val left = basis.sot * level / basis.drain
+        return Pace(now.sot + left, left, end + basis.onBattery * level / basis.drain, current)
     }
 
     /**
@@ -190,6 +259,28 @@ object Snap {
     fun to(t: Long, points: List<Long>, reach: Long, zoneOffsetMs: Long): Long {
         points.minByOrNull { abs(it - t) }?.takeIf { abs(it - t) <= reach }?.let { return it }
         return Math.floorDiv(t + zoneOffsetMs + HOUR / 2, HOUR) * HOUR - zoneOffsetMs
+    }
+}
+
+/** Fills in stretches lost to a wiped log, where what is known on both sides allows it. */
+object Gaps {
+    /**
+     * States for the stretch from [gap] to [after], or null if the phone may have been charged in it.
+     * [screenOn] returns the screen-on periods inside a range, or null if nothing was recorded there.
+     */
+    fun fill(before: State, gap: State, after: State, screenOn: (Long, Long) -> List<LongRange>?): List<State>? {
+        if (!before.known || before.plugged || !after.known || after.plugged) return null
+        val drop = before.level - after.level
+        if (drop < 0 || after.t <= gap.t) return null
+        val on = screenOn(gap.t, after.t) ?: if (before.screen) listOf(gap.t..after.t) else emptyList()
+        fun levelTime(step: Int) = gap.t + (after.t - gap.t) * step / drop
+        val times = sortedSetOf(gap.t)
+        for (p in on) { times.add(p.first); times.add(p.last) }
+        for (step in 1 until drop) times.add(levelTime(step))
+        return times.filter { it >= gap.t && it < after.t }.map { t ->
+            val used = (1 until drop).count { levelTime(it) <= t }
+            State(t, true, on.any { t >= it.first && t < it.last }, false, before.level - used, estimated = true)
+        }
     }
 }
 

@@ -22,6 +22,7 @@ import android.widget.TextView
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 private const val HOUR = 3_600_000L
@@ -41,10 +42,13 @@ class MainActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var graph: GraphView
     private lateinit var selectionBox: LinearLayout
+    private lateinit var appsBox: LinearLayout
 
     private var line = Timeline(emptyList(), 0)
     private var sessions = listOf<AppSession>()
     private var error: String? = null
+    private var updated: Long? = null
+    private var refreshing = false
 
     /** The graph shows either the last [hours] hours, or the fixed [span] the user tapped. */
     private var hours = 24L
@@ -86,6 +90,12 @@ class MainActivity : Activity() {
         if (!Sync.hasPermissions(this)) return renderSetup()
         SyncJob.schedule(this)
         load(sync = false)
+        refresh()
+    }
+
+    private fun refresh() {
+        if (refreshing) return
+        refreshing = true
         load(sync = true)
     }
 
@@ -110,7 +120,11 @@ class MainActivity : Activity() {
             if (isDestroyed) return@runOnUiThread
             line = fresh
             sessions = found
-            if (sync) error = failure
+            if (sync) {
+                error = failure
+                refreshing = false
+                if (failure == null) updated = System.currentTimeMillis()
+            }
             if (fresh.states.isNotEmpty() || sync) render()
         }
     }
@@ -145,8 +159,17 @@ class MainActivity : Activity() {
     private fun render() {
         val y = scroll.scrollY
         content.removeAllViews()
-        content.addView(label("Screen on time", 24f, bold = true))
-        content.addView(label("On battery only. Charging time is left out.", 14f, colors.secondary))
+        content.addView(row().apply {
+            addView(label("Battery use", 24f, bold = true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(label("Refresh", 15f, colors.level, bold = true).apply {
+                gravity = Gravity.CENTER
+                minHeight = dp(48)
+                setPadding(dp(16), 0, dp(4), 0)
+                setOnClickListener { if (!refreshing) { text = "Refreshing…"; refresh() } }
+            })
+        })
+        updated?.let { content.addView(label("Updated ${clock(it)}", 14f, colors.secondary)) }
+        content.addView(label("Time on battery only. Charging is left out.", 14f, colors.secondary))
         error?.let { content.addView(card().apply {
             addView(label("Couldn't read new battery data", 15f, bold = true))
             addView(label("Showing what was saved earlier. $it", 14f, colors.secondary))
@@ -180,19 +203,43 @@ class MainActivity : Activity() {
                 addView(label(empty, 13f, colors.secondary))
             } else {
                 val s = line.stats(from, line.end)
+                addView(keyed("Screen on", colors.level).pad(top = 10))
                 addView(label(duration(s.sot), size, bold = true))
-                addView(label("${s.drain}% used", 13f, colors.secondary))
-                missing(s)?.let { addView(label(it, 13f, colors.secondary)) }
+                addView(keyed("Screen off", colors.idle).pad(top = 8))
+                addView(label(duration(s.idle), size, bold = true))
+                addView(label("${s.drain}% battery used", 13f, colors.secondary).pad(top = 8))
+                val note = if (from < line.start) "No data before ${DateUtils.formatDateTime(context, line.start, DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_ALL or DateUtils.FORMAT_SHOW_TIME)}" else missing(s)
+                note?.let { addView(label(it, 13f, colors.secondary)) }
                 if (line.end > from) setOnClickListener { show(Span(from, line.end, title)) }
             }
         }
-        to.addView(tile("Since last full charge", line.lastFullCharge(), "Appears after the next charge to 100%", 40f))
+        to.addView(tile("Since last full charge", line.lastFullCharge(), "Appears after the next charge to 100%", 30f))
         to.addView(row().apply {
             isBaselineAligned = false
             val gap = dp(12)
             addView(tile("Since last unplug", line.lastUnplug(), "No unplug recorded yet", 26f), LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginEnd = gap })
             addView(tile("Last 24 hours", line.end - DAY, "", 26f), LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        addPace(to)
+    }
+
+    private fun addPace(to: LinearLayout) {
+        val last = line.states.last()
+        if (last.known && last.plugged) return
+        to.addView(card().apply {
+            addView(label("On pace for", 14f, colors.secondary))
+            val pace = line.pace()
+            if (pace == null) {
+                addView(label("–", 26f, bold = true))
+                addView(label("Appears once 10% of the battery has been used", 13f, colors.secondary))
+                return@apply
+            }
+            addView(label(duration(pace.total), 32f, bold = true))
+            addView(label("of screen time on this charge, with about ${duration(pace.left)} to go", 13f, colors.secondary))
+            val basis = if (pace.fromThisCharge) "if you keep using it like this" else "going by the last few days"
+            val at = DateUtils.formatDateTime(context, pace.emptyAt, DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_ALL or DateUtils.FORMAT_SHOW_TIME)
+            addView(label("Empty around $at $basis", 13f, colors.secondary))
+        })
     }
 
     private fun addGraph(to: LinearLayout) = to.addView(card().apply {
@@ -209,7 +256,7 @@ class MainActivity : Activity() {
         val (a, b) = window(line)
         selection = selection?.takeIf { it.last > a && it.first < b }
         graph = GraphView(this@MainActivity, colors)
-        graph.show(line, a, b, selection)
+        graph.show(line, a, b, selection, if (b == line.end) line.pace()?.emptyAt else null)
         graph.snap = settings.getBoolean("snap", true)
         graph.fineGrid = settings.getBoolean("fine_grid", false)
         graph.onSelect = { selection = it; renderSelection() }
@@ -217,6 +264,8 @@ class MainActivity : Activity() {
         if (span == null && line.end - line.start < hours * HOUR) addView(
             label("Only ${duration(line.end - line.start)} recorded so far, so this shows all of it.", 13f, colors.secondary).pad(top = 8)
         )
+        selectionBox = column()
+        addView(selectionBox)
         addView(toggle("Snap to hours and charging", graph.snap) { on ->
             settings.edit().putBoolean("snap", on).apply()
             graph.snap = on
@@ -226,13 +275,14 @@ class MainActivity : Activity() {
             settings.edit().putBoolean("fine_grid", on).apply()
             graph.fineGrid = on
         })
-        selectionBox = column()
-        addView(selectionBox)
+        appsBox = column()
+        addView(appsBox)
         renderSelection()
     })
 
     private fun renderSelection() = selectionBox.run {
         removeAllViews()
+        appsBox.removeAllViews()
         val (wa, wb) = window(line)
         val a = selection?.first ?: wa
         val b = selection?.last ?: wb
@@ -241,21 +291,23 @@ class MainActivity : Activity() {
         addView(label(name ?: range(a, b), 15f, bold = true).pad(top = 12))
         addView(label(if (selection == null) "Drag across the graph to pick a period" else "${duration(b - a)} selected. Tap the graph to clear.", 13f, colors.secondary))
         addView(row().apply {
-            fun figure(value: String, name: String) = addView(column().apply {
-                addView(label(value, 22f, bold = true))
-                addView(label(name, 13f, colors.secondary))
+            gravity = Gravity.TOP
+            fun figure(name: String, color: Int, ms: Long, used: Int?) = addView(column().apply {
+                addView(keyed(name, color))
+                addView(label(duration(ms), 24f, bold = true))
+                if (used != null) addView(label("$used% used" + if (ms >= HOUR / 2) ", ${perHour(used, ms)} an hour" else "", 13f, colors.secondary))
             }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            figure(duration(s.sot), "Screen on")
-            figure("${s.drain}%", "Battery used")
-            figure(duration(s.onBattery), "On battery")
+            figure("Screen on", colors.level, s.sot, s.screenDrain)
+            figure("Screen off", colors.idle, s.idle, s.idleDrain)
         }.pad(top = 12))
+        addView(label("${s.drain}% used in ${duration(s.onBattery)} on battery", 13f, colors.secondary).pad(top = 8))
         missing(s)?.let { addView(label(it, 13f, colors.secondary).pad(top = 8)) }
 
         val top = line.apps(sessions, a, b)
         if (top.isEmpty()) return@run
-        addView(label("Top apps", 15f, bold = true).pad(top = 16))
+        appsBox.addView(label("Top apps", 15f, bold = true).pad(top = 16))
         val most = top.first().second
-        for ((pkg, ms) in top.take(TOP_APPS)) addView(appRow(app(pkg), ms, most))
+        for ((pkg, ms) in top.take(TOP_APPS)) appsBox.addView(appRow(app(pkg), ms, most))
     }
 
     private fun appRow(app: App, ms: Long, most: Long) = row().apply {
@@ -274,6 +326,7 @@ class MainActivity : Activity() {
 
     private fun addDays(to: LinearLayout) = to.addView(card().apply {
         addView(label("Past days", 17f, bold = true))
+        addView(label("Screen on and screen off time each day", 13f, colors.secondary))
         val zone = ZoneId.systemDefault()
         val oldest = Instant.ofEpochMilli(line.start).atZone(zone).toLocalDate()
         val newest = Instant.ofEpochMilli(line.end).atZone(zone).toLocalDate()
@@ -284,7 +337,8 @@ class MainActivity : Activity() {
             val s = line.stats(a, b)
             val title = if (day == newest) "Today" else DateUtils.formatDateTime(context, a, DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_ALL)
             val note = if (day == oldest) "Recording began ${clock(line.start)}" else missing(s)
-            addView(item(title, note ?: "${duration(s.onBattery)} on battery", duration(s.sot), "${s.drain}% used") { show(Span(maxOf(a, line.start), b, title)) })
+            val charging = if (s.sotCharging >= 60_000) "Plus ${duration(s.sotCharging)} screen on while charging" else null
+            addView(item(title, listOfNotNull("${s.drain}% battery used", charging, note).joinToString("\n"), "${duration(s.sot)} on", "${duration(s.idle)} off") { show(Span(maxOf(a, line.start), b, title)) })
         }
         if (!allDays && days.size > FIRST_ROWS) addView(more("Show all ${days.size} days") { allDays = true; render() })
     })
@@ -296,7 +350,7 @@ class MainActivity : Activity() {
         for (c in if (allCycles) cycles else cycles.take(FIRST_ROWS)) {
             val s = line.stats(c.start, c.end)
             val title = "${c.fromLevel}% to ${c.toLevel}%" + if (c.ongoing) " (now)" else ""
-            addView(item(title, range(c.start, c.end), duration(s.sot), "of ${duration(s.onBattery)}") { show(Span(c.start, c.end, title)) })
+            addView(item(title, range(c.start, c.end), "${duration(s.sot)} on", "${duration(s.idle)} off") { show(Span(c.start, c.end, title)) })
         }
         if (cycles.isEmpty()) addView(label("None recorded yet", 14f, colors.secondary).pad(top = 12))
         if (!allCycles && cycles.size > FIRST_ROWS) addView(more("Show all ${cycles.size} cycles") { allCycles = true; render() })
@@ -331,6 +385,12 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(12) })
         setOnClickListener { onClick() }
     }.pad(top = 8)
+
+    /** A name with the colour it has on the graph. */
+    private fun keyed(name: String, color: Int) = row().apply {
+        addView(View(context).apply { background = rounded(color, 5) }, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
+        addView(label(name, 14f, colors.secondary))
+    }
 
     private fun toggle(name: String, on: Boolean, onChange: (Boolean) -> Unit) = Switch(this).apply {
         text = name
@@ -377,6 +437,8 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun perHour(percent: Int, ms: Long): String = String.format(Locale.getDefault(), "%.1f%%", percent * HOUR.toDouble() / ms)
+
     private fun clock(t: Long): String = DateFormat.getTimeFormat(this).format(Date(t))
 
     private fun range(a: Long, b: Long): String = DateUtils.formatDateRange(
@@ -384,8 +446,10 @@ class MainActivity : Activity() {
     )
 
     private fun missing(s: Stats): String? {
-        if (s.missing < 60_000) return null
+        val filled = if (s.estimated < 60_000) null else
+            "${duration(s.estimated)} of this is estimated (dashed on the graph)"
+        if (s.missing < 60_000) return filled
         val extra = if (s.missingScreen >= 60_000) ", with about ${duration(s.missingScreen)} of screen time (may include charging)" else ""
-        return "${duration(s.missing)} not recorded$extra"
+        return listOfNotNull("${duration(s.missing)} not recorded$extra", filled).joinToString("\n")
     }
 }

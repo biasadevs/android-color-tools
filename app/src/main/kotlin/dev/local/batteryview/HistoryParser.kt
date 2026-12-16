@@ -14,6 +14,10 @@ data class State(
     val off: Boolean = false,
     /** Only for wiped stretches: screen-on ms according to usage events, charging unknown. */
     val gapScreenMs: Long = 0,
+    /** Charge counter in mAh, much finer than [level]. -1 if unknown. */
+    val charge: Int = -1,
+    /** Filled in after the log was wiped: screen times are from usage events, levels are a straight line. */
+    val estimated: Boolean = false,
 ) {
     fun sameAs(o: State) = copy(t = 0) == o.copy(t = 0)
 }
@@ -27,7 +31,8 @@ class LogFormatException(message: String) : Exception(message)
  * Parses `dumpsys batterystats -c --history-start 0`.
  *
  * Lines look like `9,h,<ms since previous line>[:COMMAND][,token...]`. TIME commands carry epoch
- * milliseconds and re-anchor the clock. Tokens used: Bl=level, Bs=status, Bp=plug, ±BP, ±S=screen.
+ * milliseconds and re-anchor the clock. Tokens used: Bl=level, Bs=status, Bp=plug, Bcc=charge
+ * counter, ±BP, ±S=screen.
  */
 object HistoryParser {
     private val LINE = Regex("""^\d+,h,(\d+)(?::([^,]*))?(?:,(.*))?$""")
@@ -46,6 +51,7 @@ object HistoryParser {
         var plugged: Boolean? = null
         var level = -1
         var full = false
+        var charge = -1
 
         fun emit(s: State) {
             // Small clock corrections can step backwards; never let time run in reverse.
@@ -58,7 +64,7 @@ object HistoryParser {
 
         fun emitCurrent() {
             val p = plugged ?: return
-            if (level >= 0) emit(State(wall, true, screen, p, level, full))
+            if (level >= 0) emit(State(wall, true, screen, p, level, full, charge = charge))
         }
 
         for (line in lines) {
@@ -93,7 +99,7 @@ object HistoryParser {
                     }
                     command == "START" || command == "SHUTDOWN" -> if (wall >= 0) {
                         emit(State(wall, false, off = true))
-                        screen = false; plugged = null; level = -1; full = false
+                        screen = false; plugged = null; level = -1; full = false; charge = -1
                         if (command == "START") firstAfterBoot = out.size
                     }
                 }
@@ -109,6 +115,7 @@ object HistoryParser {
                     token == "-BP" -> plugged = false
                     token.startsWith("Bp=") -> plugged = token != "Bp=n"
                     token.startsWith("Bs=") -> full = token == "Bs=f"
+                    token.startsWith("Bcc=") -> charge = token.substring(4).toIntOrNull() ?: charge
                     token.startsWith("Bl=") ->
                         level = token.substring(3).substringBefore(' ').toIntOrNull() ?: level
                     else -> continue

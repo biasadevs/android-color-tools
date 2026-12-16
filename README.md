@@ -22,9 +22,12 @@ Android 17 refuses `dumpsys batterystats` if any one is missing. `BATTERY_STATS`
 - `HistoryParser` reads `dumpsys batterystats -c --history-start 0` and rejects incomplete output.
 - `Merge` / `Store`: each sync replaces the whole period the log covers, in one transaction, so
   nothing is counted twice. If the log was wiped since the last sync, the hole is saved as "not
-  recorded" with an estimate of its screen time from usage events.
+  recorded". `Gaps` then fills it in, marked as estimated, unless the phone may have charged in it:
+  screen times come from usage events and the battery level is a straight line.
 - `Timeline` does the sums. `Sync` also saves per-app sessions from `UsageStatsManager`.
-- Syncs happen when the app opens and, through `SyncJob`, about hourly while charging.
+- Syncs happen when the app opens or is refreshed and, through `SyncJob`, about hourly while charging.
+- ColorOS wipes the log about 24 hours after the last wipe, so `SaveAlarm` also syncs once or twice
+  shortly before that. ColorOS can run even exact alarms up to an hour late.
 
 ## Test
 

@@ -26,6 +26,11 @@ class RealLogTest {
         assertEquals(0, s.missing)
     }
 
+    @Test fun `splits battery use between screen on and off like batterystats`() {
+        // `--charged`: 1754 of 2086 mAh with the screen on. Splitting by percentage steps would give 0.68.
+        assertEquals(1754.0 / 2086, line.stats(log.start, log.end).screenShare!!, 0.03)
+    }
+
     @Test fun `reads levels and the plug`() {
         assertEquals(1797293140765, log.start)
         assertEquals(55, log.states.first().level)
@@ -151,6 +156,41 @@ class SyncTest {
     }
 }
 
+class GapTest {
+    private val before = State(0, true, false, false, 60)
+    private val gap = State(10 * MIN, false, gapScreenMs = 20 * MIN)
+    private val after = State(110 * MIN, true, false, false, 50)
+    private fun fill(after: State = this.after, on: List<LongRange>? = listOf(20 * MIN..30 * MIN, 50 * MIN..60 * MIN)) =
+        Gaps.fill(before, gap, after) { _, _ -> on }
+
+    @Test fun `a wiped stretch on battery is filled in`() {
+        val rows = fill()!!
+        assertEquals(gap.t, rows.first().t) // takes the place of the gap
+        assertTrue(rows.zipWithNext().all { (a, b) -> a.t < b.t && a.level >= b.level })
+        val line = Timeline(listOf(before) + rows + after, 120 * MIN)
+        val st = line.stats(0, 120 * MIN)
+        assertEquals(20 * MIN, st.sot)
+        assertEquals(120 * MIN, st.onBattery)
+        assertEquals(10, st.drain)
+        assertEquals(0, st.missing)
+        assertEquals(100 * MIN, st.estimated)
+        assertEquals(55, line.levelAt(60 * MIN))
+        assertEquals(10 * MIN, line.sot(25 * MIN, 55 * MIN))
+        assertEquals(1, line.cycles().size)
+    }
+
+    @Test fun `nothing is filled in if it may have charged`() {
+        assertNull(fill(after.copy(level = 61)))
+        assertNull(fill(after.copy(plugged = true)))
+        assertNull(Gaps.fill(before.copy(plugged = true), gap, after) { _, _ -> null })
+    }
+
+    @Test fun `without screen events the screen stayed as it was`() {
+        assertTrue(fill(on = null)!!.none { it.screen })
+        assertTrue(Gaps.fill(before.copy(screen = true), gap, after.copy(level = 60)) { _, _ -> null }!!.single().screen)
+    }
+}
+
 class SessionTest {
     private fun build(f: SessionBuilder.() -> Unit) = SessionBuilder().apply(f).finish(100_000).map { Triple(it.pkg, it.start, it.end) }
 
@@ -205,4 +245,39 @@ class RangeTest {
 
     @Test fun `ranges are cut to what was recorded`() =
         assertEquals(listOf(0L, 0L, 0L), listOf(24, 72, 168).map { recorded(9).last(it * hour).first })
+}
+
+class PaceTest {
+    private fun s(min: Int, level: Int, screen: Boolean = false, plugged: Boolean = false, charge: Int = -1) =
+        State(min * MIN, true, screen, plugged, level, charge = charge)
+
+    @Test fun `projects this charge to empty`() {
+        // 100 to 80 in 4 hours with 1 hour of screen: 5 hours of screen in all, empty 16 hours from now.
+        val p = Timeline(listOf(s(0, 100, true), s(60, 90), s(120, 80)), 240 * MIN).pace()!!
+        assertEquals(300 * MIN, p.total)
+        assertEquals(240 * MIN, p.left)
+        assertEquals((240 + 960) * MIN, p.emptyAt)
+        assertTrue(p.fromThisCharge)
+    }
+
+    @Test fun `says nothing while charging or too early`() {
+        assertNull(Timeline(listOf(s(0, 100, true), s(60, 70, plugged = true)), 90 * MIN).pace())
+        assertNull(Timeline(listOf(s(0, 100, true), s(60, 95)), 90 * MIN).pace())
+    }
+
+    @Test fun `uses recent days right after unplugging`() {
+        val p = Timeline(listOf(s(0, 100, true), s(60, 80), s(120, 80, plugged = true), s(180, 100)), 190 * MIN).pace()!!
+        assertFalse(p.fromThisCharge)
+        assertEquals(300 * MIN, p.total)
+    }
+
+    @Test fun `a charge drop is shared by the time before it`() {
+        val st = Timeline(listOf(s(0, 50, true, charge = 1000), s(30, 50, false, charge = 1000), s(40, 49, false, charge = 960)), 50 * MIN).stats(0, 50 * MIN)
+        assertEquals(0.75, st.screenShare!!, 0.001)
+        assertEquals(40 * MIN, st.onBattery - 10 * MIN)
+        assertEquals(20 * MIN, st.idle)
+    }
+
+    @Test fun `no split without charge data`() =
+        assertNull(Timeline(listOf(s(0, 50, true), s(30, 49)), 50 * MIN).stats(0, 50 * MIN).screenDrain)
 }
