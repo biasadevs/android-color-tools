@@ -7,6 +7,7 @@ Made for, and tested only on, an OPPO Find N5 with ColorOS 17.
 | --- | --- |
 | [Battery View](batteryview/README.md) | Screen-on time, a battery graph and charge history, read from Android's own battery log. |
 | [Zoom Fix](zoomfix/README.md) | Brings back the four-finger pinch that zooms out to show every app in a three-app split. |
+| [Width Keeper](widthkeeper/README.md) | Saves cover and inner screen widths, reapplies them from Quick Settings, and optionally restores them after reboot or folding. |
 
 ## Install
 
