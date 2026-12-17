@@ -36,3 +36,7 @@ Android 17 refuses `dumpsys batterystats` if any one is missing. `BATTERY_STATS`
 Some tests compare against a real log from the phone at `app/src/test/resources/real_history.txt` and are
 skipped without it. It is git-ignored because it lists app names and usage times. The expected figures in
 `RealLogTest` belong to that one log.
+
+## Also in this repo
+
+[Zoom Fix](zoomfix/README.md) brings back the four-finger zoom-out for three-app splits on the OPPO Find N5.
