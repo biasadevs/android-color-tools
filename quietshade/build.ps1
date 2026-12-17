@@ -10,10 +10,15 @@ $tools = (Resolve-Path -LiteralPath $BuildToolsDirectory).Path
 $androidJar = Join-Path $platform 'android.jar'
 $build = [IO.Path]::GetFullPath($BuildDirectory)
 New-Item -ItemType Directory -Force -Path $build, (Join-Path $build 'classes'), (Join-Path $build 'dex') | Out-Null
+# Gradle owns the application ID; standalone aapt2 needs it in its input manifest.
+$manifest = [xml](Get-Content -Raw -LiteralPath (Join-Path $project 'app\src\main\AndroidManifest.xml'))
+$manifest.DocumentElement.SetAttribute('package', 'android.app.stubs')
+$standaloneManifest = Join-Path $build 'AndroidManifest.xml'
+$manifest.Save($standaloneManifest)
 function Check-Exit([string]$step) { if ($LASTEXITCODE -ne 0) { throw "$step failed with exit code $LASTEXITCODE" } }
 & (Join-Path $tools 'aapt2.exe') compile --dir (Join-Path $project 'app\src\main\res') -o (Join-Path $build 'resources.zip')
 Check-Exit 'Resource compilation'
-& (Join-Path $tools 'aapt2.exe') link -o (Join-Path $build 'unsigned.apk') -I $androidJar --manifest (Join-Path $project 'app\src\main\AndroidManifest.xml') --min-sdk-version 29 --target-sdk-version 36 (Join-Path $build 'resources.zip')
+& (Join-Path $tools 'aapt2.exe') link -o (Join-Path $build 'unsigned.apk') -I $androidJar --manifest $standaloneManifest --min-sdk-version 29 --target-sdk-version 36 (Join-Path $build 'resources.zip')
 Check-Exit 'Resource linking'
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $project 'app\src\main\java') -Recurse -Filter '*.java' | ForEach-Object { $_.FullName })
 & javac -encoding UTF-8 --release 8 -classpath $androidJar -d (Join-Path $build 'classes') @sources

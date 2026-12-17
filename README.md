@@ -7,10 +7,13 @@ Made for, and tested only on, an OPPO Find N5 with ColorOS 17.
 | --- | --- |
 | [Battery View](batteryview/README.md) | Screen-on time, a battery graph and charge history, read from Android's own battery log. |
 | [Zoom Fix](zoomfix/README.md) | Brings back the four-finger pinch that zooms out to show every app in a three-app split. |
+| [Quiet Shade](quietshade/README.md) | A Quick Settings DND toggle that hides ordinary notifications from the shade, lock screen and status bar. |
 
 ## Install
 
-There are no ready-made APKs yet, so you build them yourself. You need JDK 21, the Android SDK and `adb`.
+**Quiet Shade:** [download version 0.5](https://github.com/biasadevs/android-color-tools/raw/refs/heads/main/quietshade/downloads/QuietShade-0.5.apk),
+install it, and grant Do Not Disturb access in the app. No ADB grant is needed.
 
+**Battery View and Zoom Fix:** build from source with JDK 21, the Android SDK and `adb`.
 In the phone's Developer options, turn on **USB debugging** and **Disable system optimization**. ColorOS
-refuses the permissions these apps need without the second one. Each app's README has its own commands.
+refuses the permissions those apps need without the second one. Each app's README has its own commands.

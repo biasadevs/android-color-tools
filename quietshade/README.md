@@ -7,7 +7,9 @@ status bar while enabled. Turn it off to show undismissed notifications again.
 Built to restore the notification-hiding behavior missing from DND on an
 OPPO Find N5 running ColorOS 17.
 
-**[Download Quiet Shade 0.5](https://github.com/biasadevs/quiet-shade/raw/refs/heads/main/downloads/QuietShade-0.5.apk)**
+Part of [Android Color Tools](../README.md).
+
+**[Download Quiet Shade 0.5](https://github.com/biasadevs/android-color-tools/raw/refs/heads/main/quietshade/downloads/QuietShade-0.5.apk)**
 
 ## Features
 
@@ -64,7 +66,8 @@ This is a firmware-specific workaround, not a supported OPPO API.
 ## Compatibility and validation
 
 - Minimum Android version: **Android 10 / API 29**.
-- Current compilation and target SDK: **36**.
+- Target SDK: **36**. The standalone script compiles with SDK **36**; the
+  collection's Gradle module compiles with SDK **37**.
 - Notification hiding was confirmed by the user on an **OPPO Find N5,
   CPH2671, Android 17 / API 37, ColorOS build CPH2671_17.0.0.100(EX01)**
   using version 0.4. Version 0.5 retains that DND implementation and adds
@@ -80,8 +83,19 @@ and DND-policy information, not notification contents. Review before sharing.
 
 ## Build from source
 
-This is a minimal Java Android project using platform APIs directly. The
-Windows build script invokes the official SDK tools without Gradle or other
+This is a minimal Java Android project using platform APIs directly. From
+the Android Color Tools repository root, build its Gradle module with:
+
+```powershell
+.\gradlew.bat :quietshade:assembleDebug
+```
+
+This produces `quietshade/build/outputs/apk/debug/quietshade-debug.apk` and
+uses the collection's JDK 21, SDK 37 and Gradle setup. A normal debug signing
+key cannot update the downloadable APK; see the signing note below.
+
+Alternatively, from the `quietshade` directory, the standalone Windows
+build script invokes the official SDK tools without Gradle or other
 third-party runtime dependencies.
 
 Requirements:
